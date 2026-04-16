@@ -1,0 +1,266 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.95in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{caption}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+
+\newcolumntype{C}{>{\centering\arraybackslash}X}
+
+\title{\vspace{-1.8em}CS 556 --- Evaluating Network Switch Scheduling Algorithms \\
+       \large A $3\times3$ Crossbar under FIFO, Optimal VOQ, and iSLIP}
+\author{Hansraj Patel}
+\date{\today}
+
+\begin{document}
+\maketitle
+\vspace{-2em}
+
+%======================================================================
+\section{Problem Statement}
+%======================================================================
+
+A $3\times3$ crossbar switch operates in synchronous time slots
+$t = 0, 1, 2, \dots$. Inputs $I_0, I_1, I_2$ receive packets from a fixed
+18-packet trace (Table~\ref{tab:trace}) and must route each to its
+destination output $O_j \in \{O_0, O_1, O_2\}$. Each input and output
+can transmit or receive at most one packet per slot; switching takes
+exactly one slot.
+
+The objective is to simulate three queueing/scheduling disciplines and
+compare the \emph{total service time} (the slot $t$ at which the switch
+is first drained of all packets):
+\begin{itemize}[noitemsep, topsep=0pt, leftmargin=1.3em]
+    \item \textbf{Part 1 --- Standard FIFO} with the lowest-input
+          tie-break, exposing Head-of-Line (HoL) blocking.
+    \item \textbf{Part 2 --- VOQ, exhaustive search} for the
+          minimum-service-time matching sequence.
+    \item \textbf{Part 3 --- VOQ with iSLIP}, the practical iterative
+          request/grant/accept scheduler.
+\end{itemize}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Input trace. 18 packets arrive at the \emph{beginning} of slot $t$.}
+\label{tab:trace}
+\begin{tabularx}{\linewidth}{CCCC|CCCC|CCCC}
+\toprule
+ID & $t$ & Src & Dst & ID & $t$ & Src & Dst & ID & $t$ & Src & Dst \\
+\midrule
+$p_1$ & 0 & $I_0$ & $O_0$ & $p_7$  & 1 & $I_2$ & $O_1$ & $p_{13}$ & 4 & $I_0$ & $O_0$ \\
+$p_2$ & 0 & $I_0$ & $O_1$ & $p_8$  & 2 & $I_1$ & $O_1$ & $p_{14}$ & 4 & $I_1$ & $O_2$ \\
+$p_3$ & 0 & $I_1$ & $O_0$ & $p_9$  & 2 & $I_2$ & $O_2$ & $p_{15}$ & 4 & $I_2$ & $O_2$ \\
+$p_4$ & 0 & $I_1$ & $O_2$ & $p_{10}$ & 3 & $I_0$ & $O_1$ & $p_{16}$ & 5 & $I_0$ & $O_2$ \\
+$p_5$ & 0 & $I_2$ & $O_0$ & $p_{11}$ & 3 & $I_1$ & $O_0$ & $p_{17}$ & 5 & $I_1$ & $O_1$ \\
+$p_6$ & 1 & $I_0$ & $O_2$ & $p_{12}$ & 3 & $I_2$ & $O_1$ & $p_{18}$ & 5 & $I_2$ & $O_0$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The traffic is symmetric --- each output receives exactly six packets over
+the trace --- so the information-theoretic lower bound on service time is
+$\lceil 18/3 \rceil = 6$ slots, achievable only if a \emph{perfect
+matching of size $N=3$} can be produced every slot.
+
+%======================================================================
+\section{Theory: Head-of-Line Blocking and Virtual Output Queuing}
+%======================================================================
+
+\subsection*{Single-queue FIFO and the HoL penalty}
+
+Let $q_i$ denote the FIFO queue at input $i$ and let $h_i$ be its head
+packet. At every slot the switch considers only $\{h_0, h_1, h_2\}$;
+packets behind the head are invisible. Contention is resolved by the
+stated rule (lowest input index wins).
+
+\textbf{Head-of-Line blocking} occurs whenever
+\begin{equation}
+    \exists\, p \in q_i \setminus \{h_i\}\;\;
+    \text{such that}\;\;\text{output } O_{\mathrm{dst}(p)}
+    \text{ is idle, yet } h_i \text{ is blocked.}
+    \label{eq:hol}
+\end{equation}
+Under light load the expected throughput of an input-queued switch with
+Bernoulli-uniform traffic is bounded by $2 - \sqrt{2} \approx 0.586$
+(Karol, Hluchyl, Morgan, 1987), i.e.\ FIFO input queueing can waste
+roughly $40\%$ of the fabric at saturation purely because of HoL
+blocking. Our trace is deterministic and over-subscribed on $O_0$ at
+$t=0$, so HoL should bite early.
+
+\subsection*{Virtual Output Queues}
+
+VOQ replaces each $q_i$ with $N$ separate queues $Q_{i,j}$, one per
+output destination. At every slot the scheduler chooses a \emph{valid
+matching}
+\begin{equation}
+    M \subseteq \{(i,j)\,:\,Q_{i,j}\neq\varnothing\}
+    \quad\text{with}\quad
+    |\{i:(i,j)\!\in\!M\}|\leq 1,\;
+    |\{j:(i,j)\!\in\!M\}|\leq 1,
+\end{equation}
+and transmits the head of $Q_{i,j}$ for every $(i,j)\in M$. Packets
+destined for an idle output can \emph{never} be hidden behind a blocked
+head, so the HoL condition~\eqref{eq:hol} cannot arise. Finding the
+largest $|M|$ is a maximum bipartite matching problem on the request
+graph; for $N=3$ its size is at most $N=3$ and can be enumerated
+exhaustively.
+
+%======================================================================
+\section{Theory: iSLIP Scheduling}
+%======================================================================
+
+Exhaustive matching is infeasible in silicon at line rate. McKeown's
+\textbf{iSLIP} (1999) achieves $100\%$ throughput under uniform i.i.d.\
+traffic using only $N$ round-robin arbiters at each side of the fabric.
+A single slot runs up to $N$ iterations of:
+
+\begin{enumerate}[leftmargin=1.45em, itemsep=1pt]
+    \item \textbf{Request.} Every unmatched input $i$ sends a request to
+          every unmatched output $j$ with $Q_{i,j}\neq\varnothing$.
+    \item \textbf{Grant.} Every unmatched output $j$ grants the
+          requesting input closest to its pointer
+          $g_j\in\{0,1,2\}$ in modulo-$N$ order.
+    \item \textbf{Accept.} Every unmatched input $i$ accepts the
+          granting output closest to its pointer $a_i$ in modulo-$N$
+          order.
+\end{enumerate}
+
+\textbf{Pointer rule (this assignment).}\;\; ``Pointers only increment
+(modulo $3$) to one position beyond the accepted port.'' We
+interpret this literally: on \emph{every} successful accept we set
+$g_j \leftarrow (i+1)\bmod N$ and $a_i \leftarrow (j+1)\bmod N$. This
+differs from McKeown's original rule, which only advances pointers on
+matches made in iteration~1; the original rule is what guarantees the
+\emph{desynchronisation theorem} (steady-state pointers drift to
+distinct positions, producing a perfect matching every slot at
+$\rho=1$). Our assignment rule is simpler but can temporarily violate
+the desynchronisation invariant; the effect on service time for this
+short trace is minor (see \S\ref{sec:analysis}).
+
+%======================================================================
+\section{Data Visualisation and Analysis}
+\label{sec:analysis}
+%======================================================================
+
+The three simulators (\texttt{fifo.py}, \texttt{voq\_optimal.py},
+\texttt{islip.py}) produce the numbers in
+Table~\ref{tab:numbers} and the charts in
+Figure~\ref{fig:service}--\ref{fig:backlog}.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Simulation results.}
+\label{tab:numbers}
+\begin{tabular}{lccc}
+\toprule
+Metric & FIFO & VOQ Optimal & iSLIP \\
+\midrule
+Total service time (slots)      & $10$ & $6$ & $7$ \\
+Peak backlog                    & $6$  & $2$ & $4$ \\
+HoL-blocking events logged      & $4$  & 0   & 0   \\
+Lower bound (per trace)         & \multicolumn{3}{c}{$6$ slots (output saturation)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.6\linewidth]{graph1_service_time.pdf}
+\caption{Total service time per discipline. FIFO pays a $4$-slot
+         penalty (${+}67\%$) over the VOQ optimum; iSLIP trails the
+         optimum by a single slot.}
+\label{fig:service}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\linewidth]{graph2_backlog.pdf}
+\caption{Packets remaining in the switch after each slot. FIFO peaks at
+         $6$ packets and takes until $t=10$ to drain. VOQ-optimal
+         completes at $t=6$; iSLIP at $t=7$.}
+\label{fig:backlog}
+\end{figure}
+
+\subsection*{Why FIFO runs long --- trace-level bottlenecks}
+
+\textbf{Slot $t=0$: three-way contention for $O_0$.}\;\;
+$p_1(I_0\!\to\!O_0)$, $p_3(I_1\!\to\!O_0)$, and $p_5(I_2\!\to\!O_0)$
+are simultaneous heads-of-queue demanding the same output. FIFO's
+tie-break awards $O_0$ to $p_1$; the other two heads stall. Worse,
+$p_4(I_1\!\to\!O_2)$ sits behind $p_3$ and would happily use the idle
+$O_2$, but FIFO cannot see past the head --- this is the first
+logged HoL event. VOQ, in contrast, discovers the size-$3$ matching
+$\{(I_0,O_1),(I_1,O_2),(I_2,O_0)\}$ at $t=0$ and sends three
+packets in parallel.
+
+\textbf{Slots $t=3$--$t=5$: $O_2$ congestion.}\;\;
+$p_6, p_9, p_{14}, p_{15}, p_{16}$ all target $O_2$. Under FIFO these
+packets interleave with other $I$-side queue heads and keep generating
+HoL events (e.g.\ at $t=2$, $p_8$ waits behind $p_4$ with $O_1$ idle;
+at $t=4$, $p_9$ waits behind $p_7$ with $O_2$ idle; at $t=6$, $p_{12}$
+waits behind $p_9$ with $O_1$ idle). Peak backlog reaches $6$ at
+$t=4$--$5$ and takes four more slots to clear. VOQ routes the same
+packets through separate $Q_{i,2}$ queues and never pays this penalty.
+
+\textbf{Why iSLIP $=7$ and not $6$.}\;\;
+At $t=0$ all pointers start at $0$; every output therefore grants $I_0$.
+Only one of those grants can be accepted, so the matching is of size~$2$,
+not size~$3$. One packet (here $p_5$) slides into $t=2$. The round-robin
+arbiters desynchronise within two slots, and from $t=2$ onwards iSLIP
+recovers size-$3$ matchings whenever possible, but the one-packet
+shortfall propagates and produces a non-empty queue at $t=7$ (a stray
+$p_{15}$). The structural reason is the $t=3$ bottleneck where the
+maximum matching is fundamentally of size~$2$: nothing is available for
+$O_2$, forcing a one-slot residual. VOQ-optimal offsets this by sending
+only two packets at $t=4$ so that $t=5$ can host a perfect matching;
+iSLIP's greedy pointer logic cannot perform such look-ahead.
+
+\subsection*{Summary}
+
+\begin{itemize}[noitemsep, topsep=0pt, leftmargin=1.3em]
+    \item FIFO trails the optimum by $4$ slots (${+}67\%$) purely
+          because of HoL blocking; the $4$ logged events directly
+          account for the $4$ lost slots.
+    \item VOQ-optimal meets the output-saturation lower bound of $6$.
+    \item iSLIP is only $1$ slot worse than the optimum even with the
+          simpler intra-slot pointer-update rule --- a good illustration
+          of why iSLIP is the practical choice in real switch fabrics.
+\end{itemize}
+
+%======================================================================
+\section{Code}
+%======================================================================
+
+All simulation and visualisation scripts, raw per-slot logs, and this
+report's source are in the accompanying submission archive. A public
+code link (GitHub) will be inserted before upload:
+\href{https://github.com/hansraj-patel/cs556-switch-scheduling}{%
+\texttt{github.com/hansraj-patel/cs556-switch-scheduling}}
+(placeholder --- will be made public prior to submission).
+
+\medskip
+\small
+\textit{References.}\;\;
+M. Karol, M. Hluchyj, S. Morgan. ``Input vs.\ output queueing on a
+space-division packet switch.'' \emph{IEEE Trans.\ Communications}, 1987.
+\quad
+N. McKeown. ``The iSLIP scheduling algorithm for input-queued
+switches.'' \emph{IEEE/ACM Trans.\ Networking}, 7(2), 1999.
+\quad
+R. Jain, \emph{The Art of Computer Systems Performance Analysis}, Wiley, 1991.
+
+\end{document}

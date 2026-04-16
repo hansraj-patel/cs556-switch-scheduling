@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+
+# LaTeX aux
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# Tectonic intermediate cache
+*.bcf
+*.run.xml
